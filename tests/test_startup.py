@@ -1,8 +1,8 @@
 """
 Start-up: every lazy native import happens before the stdio transport reads.
 
-On Windows, loading a native extension (numpy, which kerykeion pulls in on
-the first chart via its fixed-star catalog, libephemeris and erfa) blocks
+On Windows, loading a native extension (since kerykeion 6.1, libephemeris's
+compiled core, which kerykeion pulls in on the first chart) blocks
 while the stdio reader thread has a read pending on stdin. A tool call that
 triggered the import froze the event loop until the client sent another
 message, so a batch of calls timed out. main() casts one chart first.
@@ -23,10 +23,23 @@ def test_main_warms_up_before_serving(monkeypatch):
     assert calls == ["warm_up", "run"]
 
 
+def native_modules():
+    import importlib.machinery
+    suffixes = tuple(importlib.machinery.EXTENSION_SUFFIXES)
+    return {name for name, mod in list(sys.modules.items())
+            if (getattr(mod, "__file__", None) or "").endswith(suffixes)}
+
+
 def test_warm_up_loads_the_lazy_native_modules():
     server.warm_up()
-    assert "libephemeris" in sys.modules
-    assert "numpy" in sys.modules
+    assert "libephemeris._core" in sys.modules
+
+
+def test_no_tool_loads_a_native_module_after_warm_up(birth_rome, tmp_output_dir):
+    server.warm_up()
+    before = native_modules()
+    server.generate_natal_chart(output_format="all", **birth_rome)
+    assert native_modules() - before == set()
 
 
 def run_server(tmp_path, **env):

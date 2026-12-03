@@ -12,7 +12,7 @@ dependencies = [
     "mcp[cli]>=1.0.0",
     # engine.check() requires the Swiss Ephemeris backend (the [swiss] extra).
     # Widen the pin only after re-running the polar and engine tests.
-    "kerykeion[swiss]>=6.0.5,<6.1",
+    "kerykeion[swiss]>=6.1.1,<6.2",
     "pytz>=2024.1",
     "cairosvg>=2.7.0",
 ]

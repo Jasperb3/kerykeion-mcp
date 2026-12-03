@@ -1889,9 +1889,8 @@ def warm_up() -> None:
     """
     Cast one chart so kerykeion's lazy imports happen before serving.
 
-    kerykeion imports libephemeris (and with it erfa and numpy) the first time
-    a subject is built, from its fixed-star catalog. On Windows, loading those
-    native extensions blocks while the stdio transport's reader thread has a
+    kerykeion imports libephemeris's compiled core the first time a subject
+    is built. On Windows, loading a native extension blocks while the stdio transport's reader thread has a
     read pending on stdin, so a tool call that triggered it froze the whole
     event loop until the client sent another message: a batch of calls from
     Claude Desktop then timed out together. Done here, nothing is reading yet.
