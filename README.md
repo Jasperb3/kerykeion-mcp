@@ -13,6 +13,13 @@ An MCP (Model Context Protocol) server for astrological chart generation using t
 - **Current Positions** - Quick lookup of current planetary positions
 - **Aspects** - Structured natal and synastry aspect lists for AI analysis
 - **Chart Patterns** - Stelliums, T-squares, grand trines/crosses, yods, kites, and element/mode balance, each with a neutral, growth-oriented note
+- **Sky Events** - Exact times of sign ingresses, retrograde stations and periods, lunations, eclipses (global or local), void-of-course Moons and planet-to-planet aspects over a date range
+- **Daily Almanac** - Sunrise/sunset and twilight, planetary hours, the Moon's phase and sign, void-of-course status for a day and place
+- **Transit Timeline** - When each transit to a birth chart comes into orb, perfects and separates over a range
+- **Time Lords** - Annual profections, firdaria, zodiacal releasing from Fortune or Spirit
+- **Directions** - Solar arc, secondary progressions, primary directions (dated)
+- **Chart Analysis** - Dominants, mutual receptions, midpoints, fixed stars, horary indicators, planetary phenomena
+- **Location** - Astrocartography lines (and which run near given places) and relocated charts
 
 ### Output Formats
 - **Text** - AI-readable descriptions optimized for LLM interpretation
@@ -25,7 +32,8 @@ An MCP (Model Context Protocol) server for astrological chart generation using t
 - **House system**: Placidus (`"P"`) by default. Other systems (Whole Sign `"W"`, Koch `"K"`, Equal `"A"`, Campanus `"C"`, Regiomontanus `"R"`, Morinus `"M"`, Porphyry `"O"`) are available via `house_system`.
 - **Polar latitudes**: charts are cast at their true latitude. Inside the polar circles (beyond about ±66.56°) Placidus and Koch houses don't exist, so kerykeion uses Porphyry cusps, as the Swiss Ephemeris itself does, and the server **reports it**: `applied_settings.house_system` reads `"O (Porphyry, polar fallback from P Placidus)"`, a `warnings` list explains why, and the `text` starts with the same warning. Two-subject tools add `applied_settings.house_system_by_subject`. Synastry and transit charts keep each chart's own houses, because each house overlay reads the houses of the chart it lands in: with one polar person, `applied_settings.house_system` reads e.g. `"mixed: person1 P (Placidus); person2 O (Porphyry, polar fallback from P Placidus)"` and a second warning names who has which. A composite has a single set of houses, so it casts both people with Porphyry instead (also reported). Every other system (Porphyry, Regiomontanus, Campanus, Equal, Whole Sign, Morinus) is cast as asked. The Ascendant, MC, planets, planet-to-planet aspects and patterns don't depend on the house system.
 - **Interpretation text**: the `text` field in every response is Kerykeion's structured `to_context` output -- positions, aspects, and dignities. It is not a synthesized reading; synthesis happens in the consuming LLM, guided by the server's interpretation-framing instructions (developmental framing, no fatalistic/medical predictions, birth-time-confidence caveats for house-dependent claims).
-- **Relationship score**: `generate_synastry_chart`'s `relationship_score` uses Ciro Discepolo's method -- a count of specific aspect contacts, not a holistic verdict on relationship viability.
+- **Relationship score**: `generate_synastry_chart`'s `relationship_score` uses Ciro Discepolo's method -- a count of specific aspect contacts, not a holistic verdict on relationship viability. `relationship_score_version="v2"` selects kerykeion 6.1's rewrite (all nine luminary pairs, Venus-Mars both ways, each scoring contact listed); it scores Tropical charts only.
+- **Omitted points**: outside the Swiss Ephemeris files' range (the asteroid file covers 1800-2400) kerykeion leaves Chiron out of a chart. The response says so in `warnings` and the text, rather than returning the chart without it.
 - **Validation**: meaning-bearing parameters (house system, zodiac type, sidereal mode, chart style) are rejected with an educational error if invalid, never silently substituted. The one exception is the reported polar fallback above. Every successful response includes `applied_settings`, echoing exactly what was computed.
 
 ## Privacy
@@ -40,7 +48,7 @@ An MCP (Model Context Protocol) server for astrological chart generation using t
 ### Requirements
 
 - Python 3.12+
-- [Kerykeion](https://github.com/g-battaglia/kerykeion) 6.0.x with its Swiss Ephemeris backend (`kerykeion[swiss]`, i.e. `pyswisseph`), `pytz`, `cairosvg` -- all installed automatically below.
+- [Kerykeion](https://github.com/g-battaglia/kerykeion) 6.1.x with its Swiss Ephemeris backend (`kerykeion[swiss]`, i.e. `pyswisseph`), `pytz`, `cairosvg` -- all installed automatically below.
 - **The Swiss Ephemeris data files**, once per machine (see below). The server refuses to start without them rather than silently computing with the lower-precision Moshier ephemeris.
 
 ### Using uv (Recommended)
@@ -86,7 +94,10 @@ uv run pytest -q
 | `test_contracts.py` | Response shape -- `status`, `applied_settings`, error format, `exclude_derived_points` |
 | `test_polar.py` | Polar latitudes: true latitude kept, cusps match the Swiss Ephemeris at the true latitude, the Placidus/Koch → Porphyry fallback is reported by every tool, pole charts are refused, the angles carry no motion or speed in any output |
 | `test_composite.py` | Composite houses hang from the Ascendant (immanuel's construction) over a London/Svalbard grid: cusp midpoints, Asc on cusp 1, MC on cusp 10, planet houses |
-| `test_startup.py` | `main()` loads kerykeion's lazy native imports before serving stdio (the Windows first-call stall), logs each start-up phase, exits with one line when the ephemeris files are missing |
+| `test_startup.py` | `main()` loads kerykeion's lazy native imports before serving stdio (the Windows first-call stall) and no tool loads one afterwards, logs each start-up phase, exits with one line when the ephemeris files are missing, serves the tools in `sky.py`/`techniques.py` under `python -m` |
+| `test_sky.py` | `find_sky_events`, `get_daily_almanac`, `get_transit_timeline` against published 2024 events (equinox, Mercury station, full Moon, solar eclipse) and their range limits |
+| `test_techniques.py` | Time lords, directions, chart analysis, astrocartography and relocated charts |
+| `test_ephemeris_warnings.py` | Points the Swiss Ephemeris can't calculate for a date are reported in `warnings` |
 | `test_engine.py` | The Swiss Ephemeris backend with its data files (not libephemeris, not Moshier); planets match the immanuel engine |
 | `test_patterns.py` | Pattern-detection logic in `patterns.py` (stelliums, T-squares, yods, etc.) against synthetic aspect fixtures |
 | `test_security.py` | Output-path confinement, PII-in-logs, loopback-only HTTP bind |
@@ -131,12 +142,26 @@ Or install directly:
 uv run mcp install src/kerykeion_mcp/server.py --name "Kerykeion Charts"
 ```
 
+### Updating a Windows install
+
+Quit Claude Desktop completely first (also from the tray icon), so no copy of the server holds the venv's files open. Then, in PowerShell, in the clone:
+
+```powershell
+git checkout -- .        # only needed once: drops line-ending noise from before .gitattributes
+git pull
+git status               # should be clean
+uv sync
+python scripts\startup_probe.py --call
+```
+
+The probe should report `tools listed: 18`. Then start Claude Desktop.
+
 ### Windows troubleshooting
 
 **Logs.** The server logs to stderr, which Claude Desktop is documented to write to `%APPDATA%\Claude\logs\mcp-server-kerykeion-charts.log`. It never writes to stdout, which carries the protocol. A healthy start looks like this:
 
 ```
-INFO:kerykeion_mcp.server:Starting Kerykeion MCP Server v0.3.2 (imports and engine check took 2.04s)
+INFO:kerykeion_mcp.server:Starting Kerykeion MCP Server v0.4.0 (imports and engine check took 2.04s)
 INFO:kerykeion_mcp.server:Ephemeris: swisseph, data files in C:\Users\<you>\.kerykeion\sweph
 INFO:kerykeion_mcp.server:PNG conversion available: True
 INFO:kerykeion_mcp.server:Warm-up done in 0.38s
@@ -205,6 +230,16 @@ On a Windows 11 desktop, `initialize` answers in about 2.3–2.6 s warm. After a
 | `get_aspects` | Get natal chart aspects without images |
 | `get_synastry_aspects` | Get inter-chart aspects for compatibility |
 | `get_chart_patterns` | Detect stelliums, T-squares, grand trines/crosses, yods, kites, and element/mode balance |
+| `find_sky_events` | Ingresses, sign periods, stations, retrograde periods, lunations, eclipses, void-of-course Moons or planet-to-planet aspects between two dates |
+| `get_daily_almanac` | Sun times, planetary hours, Moon phase and sign, void-of-course status for one day and place |
+| `get_transit_timeline` | Transits to a birth chart over a range: applying start, exact moment, separating end |
+| `get_time_lords` | Profections, firdaria or zodiacal releasing at a target date |
+| `get_directions` | Solar arc, secondary progressions or primary directions |
+| `analyze_chart` | Dominants, receptions, midpoints, fixed stars, horary indicators, phenomena |
+| `get_astrocartography` | Planetary lines, and the lines near given places |
+| `generate_relocated_chart` | The birth chart cast for another place, with wheel |
+
+Times from the new tools are ISO 8601 in the caller's zone (`tz_str` / `output_tz_str`, default UTC), to the second. Searches over a range cap its length so a response stays chat-sized (e.g. 366 days of void-of-course Moons, 10 years of stations); a longer span is split over several calls.
 
 ### Common Parameters
 
@@ -323,14 +358,15 @@ The server includes pre-defined prompts to guide conversations:
 - **natal_chart_prompt** - Template for creating natal charts
 - **synastry_prompt** - Template for relationship compatibility
 - **transit_prompt** - Template for transit analysis
+- **year_ahead_prompt** - Profections, zodiacal releasing, a transit timeline, stations and eclipses woven into a year's forecast
+- **relocation_prompt** - Compare places by astrocartography lines and relocated charts
 
 ## Roadmap
 
 - **Unknown-birth-time support** — noon default with suppressed angles/houses, so house-dependent claims are never presented for an unknown time.
-- **Annual profections tool** — time-lord technique that pairs naturally with the existing return charts.
-- **Solar-arc directions** — a widely used predictive technique not covered by transits or returns.
 - **Sidereal return charts** — blocked upstream: kerykeion's return search matches the natal sidereal longitude against transiting *tropical* longitudes (verified by probe, ~25 days off for LAHIRI), so the server rejects sidereal returns rather than shipping silently wrong charts.
-- **Transit-aspect list tool** — deliberately deferred; the Immanuel MCP's `transit_to_natal` tools already cover fast transit aspect analysis in this stack.
+
+Done in 0.4.0: profections (`get_time_lords`), solar arc (`get_directions`), a transit timeline over a range (`get_transit_timeline`).
 
 ## License
 

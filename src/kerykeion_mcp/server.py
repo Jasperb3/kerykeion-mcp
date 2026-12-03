@@ -14,11 +14,20 @@ _STARTED = time.perf_counter()
 import functools
 import logging
 import re
+import sys
 from datetime import datetime
 from typing import Optional, Literal
 
 import pytz
 import swisseph as swe
+
+# `python -m kerykeion_mcp.server` (how Claude Desktop launches it) runs this
+# file as __main__. The tool modules imported at the end register on this
+# module's `mcp`; without the alias their `from .server import mcp` would load
+# a second copy of this file and register on a server that never runs.
+if __name__ == "__main__":
+    sys.modules.setdefault("kerykeion_mcp.server", sys.modules[__name__])
+
 from mcp.server.fastmcp import FastMCP
 from kerykeion import (
     AstrologicalSubjectFactory,
@@ -30,6 +39,7 @@ from kerykeion import (
     KerykeionException,
     to_context,
 )
+from kerykeion.relationship_score.v2 import RelationshipScoreFactoryV2
 from kerykeion.settings.config_constants import V5_DEFAULT_ACTIVE_POINTS
 
 from . import engine
@@ -54,6 +64,7 @@ from .validation import (
     validate_coordinates,
     validate_datetime_fields,
     validate_timezone,
+    validate_relationship_score_version,
     VALID_HOUSE_SYSTEMS,
 )
 
@@ -356,6 +367,31 @@ def report_polar_fallback(
         result["text"] = prefix + result["text"]
 
 
+def report_ephemeris_omissions(result: dict, subjects: dict) -> None:
+    """
+    Report points kerykeion left out of a chart on `result`, in place.
+
+    Outside the Swiss Ephemeris files' range (the asteroid file covers
+    1800-2400) kerykeion omits an optional point such as Chiron and records
+    it in the subject's ephemeris_warnings; the chart is otherwise complete.
+    Each omission becomes a warning (naming its subject when there are two)
+    and a "Warning:" line before the text. Nothing changes when none occurred.
+    """
+    warnings = []
+    for label, subject in subjects.items():
+        for omitted in getattr(subject, "ephemeris_warnings", None) or []:
+            whose = f"{label}'s chart" if len(subjects) > 1 else "The chart"
+            warnings.append(
+                f"{whose} omits {omitted.point_name}: the Swiss Ephemeris could not calculate it "
+                "for this date (it lies outside the ephemeris files' range). Every other point "
+                "is calculated as usual."
+            )
+    if not warnings:
+        return
+    result.setdefault("warnings", []).extend(warnings)
+    if "text" in result:
+        result["text"] = "".join(f"Warning: {warning}\n\n" for warning in warnings) + result["text"]
+
 def resolve_location(city: str, nation: str, lat: float, lng: float) -> tuple[str, str]:
     """
     Resolve the city/nation label passed to kerykeion.
@@ -374,6 +410,44 @@ def resolve_location(city: str, nation: str, lat: float, lng: float) -> tuple[st
         return f"{lat_label}, {lng_label}", nation
     return lat_label, lng_label
 
+
+
+def natal_subject(
+    name: str,
+    year: int, month: int, day: int, hour: int, minute: int,
+    lat: float, lng: float, tz_str: str,
+    city: str = "", nation: str = "",
+    house_system: str = "P",
+    zodiac_type: str = "Tropical",
+    sidereal_mode: Optional[str] = None,
+):
+    """
+    Validate birth data and cast the subject as every natal-based tool does
+    (the 5.x points, angles without motion, offline).
+
+    Returns (subject, house_system, zodiac_type, sidereal_mode), the last
+    three as validated, for build_applied_settings and report_polar_fallback.
+    """
+    validate_coordinates(lat, lng)
+    validate_datetime_fields(year, month, day, hour, minute)
+    validate_timezone(tz_str)
+    house_system = validate_house_system(house_system)
+    zodiac_type = validate_zodiac_type(zodiac_type)
+    sidereal_mode = validate_sidereal_mode(zodiac_type, sidereal_mode)
+    city, nation = resolve_location(city, nation, lat, lng)
+    subject = SubjectFactory.from_birth_data(
+        name=name,
+        year=year, month=month, day=day,
+        hour=hour, minute=minute,
+        lat=lat, lng=lng, tz_str=tz_str,
+        city=city, nation=nation,
+        houses_system_identifier=house_system,
+        zodiac_type=zodiac_type,
+        sidereal_mode=sidereal_mode,
+        online=False,
+        active_points=ACTIVE_POINTS,
+    )
+    return subject, house_system, zodiac_type, sidereal_mode
 
 _LAT = r"\d+\.\d{2}[NS]"
 _LNG = r"\d+\.\d{2}[EW]"
@@ -428,6 +502,29 @@ This server provides tools to generate astrological charts including:
 - Planetary return charts (Solar, Lunar returns)
 - Current planetary positions
 
+And techniques beyond the wheel (which tool for which question):
+- find_sky_events: when something happens in the sky, for everyone -- sign
+  ingresses, retrograde stations and periods, lunations, eclipses,
+  void-of-course Moons, planet-to-planet aspects -- with exact times in the
+  caller's timezone. Use it to date or verify any forecast or calendar entry
+  rather than recalling dates from memory.
+- get_daily_almanac: one day at one place -- sunrise/sunset, planetary
+  hours, the Moon's phase and sign, and whether it is void of course.
+- get_transit_timeline: when transits to a birth chart begin, perfect and
+  end over a date range. (For the transits at a single moment use
+  generate_transit_chart; the immanuel server's transit-to-natal tools
+  cover the same moment-in-time question.)
+- get_time_lords: profections, firdaria and zodiacal releasing -- which
+  planet and sign "rule" a year or chapter of life.
+- get_directions: solar arc, secondary progressions and primary directions.
+- analyze_chart: dominants, mutual receptions, midpoints, fixed stars,
+  horary indicators, planetary phenomena.
+- get_astrocartography and generate_relocated_chart: which planetary lines
+  run near a place, and the birth chart cast for that place.
+For a year ahead, combine get_time_lords (profections, zodiacal releasing),
+get_transit_timeline and find_sky_events (stations, eclipses). Time lords,
+directions and relocation all depend on an accurate birth time.
+
 All tools operate in OFFLINE mode - you must provide:
 - Latitude (lat): Positive for North, negative for South
 - Longitude (lng): Positive for East, negative for West
@@ -481,6 +578,81 @@ mcp = FastMCP(
 )
 
 
+def single_chart_response(
+    subject,
+    chart_type: str,
+    house_system: str,
+    zodiac_type: str,
+    sidereal_mode: Optional[str],
+    theme: str,
+    language: str,
+    chart_style: str,
+    exclude_derived_points: bool,
+    output_format: str,
+    output_dir: Optional[str],
+) -> dict:
+    """
+    The response for a one-wheel chart of `subject` (natal, relocated): its
+    text, applied_settings, warnings and, if asked, the wheel images.
+
+    `chart_type` labels the response, the text's <chart_analysis> element
+    (kerykeion builds both as natal chart data) and the image file names.
+    """
+    chart_data = ChartDataFactory.create_natal_chart_data(subject, **ASPECT_SETTINGS)
+    if exclude_derived_points:
+        chart_data.aspects = drop_derived_aspects(chart_data.aspects)
+
+    label = chart_type.lower()
+    result = {
+        "status": "success",
+        "chart_type": chart_type,
+        "chart_style": chart_style,
+        "subject_name": subject.name,
+        "applied_settings": build_applied_settings(
+            house_system, zodiac_type, sidereal_mode, theme=theme, language=language, chart_style=chart_style
+        ),
+        "text": context_text(chart_data, chart_type=None if chart_type == "Natal" else chart_type),
+    }
+    if exclude_derived_points:
+        result["applied_settings"]["exclude_derived_points"] = True
+    report_polar_fallback(result, house_system, {label: subject})
+    report_ephemeris_omissions(result, {label: subject})
+
+    if output_format in ("images", "all"):
+        drawer = ChartDrawer(
+            chart_data=chart_data,
+            theme=theme,
+            chart_language=language,
+        )
+        svg_string = get_svg_by_style(drawer, chart_style)
+        result.update(generate_and_save_images(
+            svg_string=svg_string,
+            chart_name=f"{label}_{chart_style}_{subject.name}",
+            output_dir=output_dir,
+        ))
+    return result
+
+def relationship_score_v2(person1, person2) -> dict:
+    """The relationship score v2 block: kerykeion 6.1's opt-in Discepolo rewrite."""
+    score = RelationshipScoreFactoryV2(person1, person2).get_relationship_score()
+    return {
+        "version": "v2",
+        "value": score.score_value,
+        "description": score.score_description,
+        "is_destiny_sign": score.is_destiny_sign,
+        "destiny_bonus_awarded": score.destiny_bonus_awarded,
+        "contacts": [
+            {k: getattr(contact, k) for k in ("p1_name", "p2_name", "aspect", "orbit", "rule", "points")}
+            for contact in score.contacts
+        ],
+        "scale": "0-44+ (Discepolo method, v2)",
+        "note": (
+            "Counts specific aspect contacts per Ciro Discepolo's method; "
+            "one lens among many, not a verdict on relationship viability."
+        ),
+    }
+
+
 # =============================================================================
 # PROMPTS - Pre-defined conversation starters
 # =============================================================================
@@ -519,6 +691,40 @@ def transit_prompt() -> str:
 
 Then use the generate_transit_chart tool to show which transiting planets 
 are making aspects to my natal positions."""
+
+
+@mcp.prompt()
+def year_ahead_prompt() -> str:
+    """Prompt template for a year-ahead forecast from time lords, transits and sky events."""
+    return """I'd like a forecast for my year ahead. Please ask me for:
+1. My birth data (name, date, time, location coordinates, timezone), and how
+   sure I am of the birth time
+2. The start date of the year I want covered (default: today)
+
+Then:
+- get_time_lords with technique "profections" for the year's house and lord,
+  and "zodiacal_releasing" (lot "spirit" for career, "fortune" for body and
+  circumstances) for the larger chapter and any peak period
+- get_transit_timeline for the year, focusing on transits to the profected
+  lord and the angles
+- find_sky_events with kind "stations" and "eclipses" for the year, and note
+  any that fall on my natal points
+Weave these into one narrative by season, with dates, and say which parts
+rely on the birth time."""
+
+
+@mcp.prompt()
+def relocation_prompt() -> str:
+    """Prompt template for comparing places through astrocartography and relocated charts."""
+    return """I'd like to know how different places might feel for me astrologically.
+Please ask me for:
+1. My birth data (name, date, time, location coordinates, timezone)
+2. The places I'm considering (names, or coordinates and timezones)
+
+Then use get_astrocartography with those places as locations to find the
+planetary lines near each, and generate_relocated_chart for the most
+interesting ones to see which houses the planets move into and what rises
+there. Compare the places side by side."""
 
 
 # =============================================================================
@@ -596,70 +802,16 @@ def generate_natal_chart(
     logger.info("Generating natal chart")
     logger.debug(f"Subject: {name}")
 
-    # Validate inputs
-    validate_coordinates(lat, lng)
-    validate_datetime_fields(year, month, day, hour, minute)
-    validate_timezone(tz_str)
     theme = validate_theme(theme)
     language = validate_language(language)
-    house_system = validate_house_system(house_system)
     chart_style = validate_chart_style(chart_style)
-    zodiac_type = validate_zodiac_type(zodiac_type)
-    sidereal_mode = validate_sidereal_mode(zodiac_type, sidereal_mode)
-    city, nation = resolve_location(city, nation, lat, lng)
+    subject, house_system, zodiac_type, sidereal_mode = natal_subject(
+        name, year, month, day, hour, minute, lat, lng, tz_str, city, nation,
+        house_system, zodiac_type, sidereal_mode)
 
-    # Create astrological subject
-    subject = SubjectFactory.from_birth_data(
-        name=name,
-        year=year, month=month, day=day,
-        hour=hour, minute=minute,
-        lat=lat, lng=lng, tz_str=tz_str,
-        city=city, nation=nation,
-        houses_system_identifier=house_system,
-        zodiac_type=zodiac_type,
-        sidereal_mode=sidereal_mode,
-        online=False,
-        active_points=ACTIVE_POINTS,
-    )
-
-    # Create chart data
-    chart_data = ChartDataFactory.create_natal_chart_data(subject, **ASPECT_SETTINGS)
-
-    # Build response
-    if exclude_derived_points:
-        chart_data.aspects = drop_derived_aspects(chart_data.aspects)
-
-    result = {
-        "status": "success",
-        "chart_type": "Natal",
-        "chart_style": chart_style,
-        "subject_name": name,
-        "applied_settings": build_applied_settings(
-            house_system, zodiac_type, sidereal_mode, theme=theme, language=language, chart_style=chart_style
-        ),
-        "text": context_text(chart_data),
-    }
-    if exclude_derived_points:
-        result["applied_settings"]["exclude_derived_points"] = True
-    report_polar_fallback(result, house_system, {"natal": subject})
-
-    # Generate and save images if requested
-    if output_format in ("images", "all"):
-        drawer = ChartDrawer(
-            chart_data=chart_data,
-            theme=theme,
-            chart_language=language,
-        )
-        svg_string = get_svg_by_style(drawer, chart_style)
-
-        # Save images to files
-        image_paths = generate_and_save_images(
-            svg_string=svg_string,
-            chart_name=f"natal_{chart_style}_{name}",
-            output_dir=output_dir,
-        )
-        result.update(image_paths)
-
+    result = single_chart_response(
+        subject, "Natal", house_system, zodiac_type, sidereal_mode, theme, language,
+        chart_style, exclude_derived_points, output_format, output_dir)
     logger.info("Natal chart generated")
     return result
 
@@ -684,6 +836,7 @@ def generate_synastry_chart(
     sidereal_mode: Optional[str] = None,
     exclude_derived_points: bool = False,
     include_relationship_score: bool = True,
+    relationship_score_version: Literal["v1", "v2"] = "v1",
     output_format: OutputFormat = "all",
     output_dir: Optional[str] = None,
     chart_style: ChartStyle = "full",
@@ -723,6 +876,10 @@ def generate_synastry_chart(
             Descendant, IC or South Node (each mirrors one to the Ascendant, MC or
             North Node) and any aspect between two angles. Default False.
         include_relationship_score: Include compatibility score calculation
+        relationship_score_version: "v1" (default) or "v2", kerykeion 6.1's
+            rewrite of Discepolo's score: all nine luminary pairs, Venus-Mars
+            contacts in both directions, and each scoring contact listed with
+            its orb and points. v2 needs zodiac_type "Tropical".
         output_format: "text", "images", or "all"
         output_dir: Directory to save chart images (optional)
         chart_style: "full", "wheel_only", or "aspect_grid"
@@ -745,6 +902,7 @@ def generate_synastry_chart(
     chart_style = validate_chart_style(chart_style)
     zodiac_type = validate_zodiac_type(zodiac_type)
     sidereal_mode = validate_sidereal_mode(zodiac_type, sidereal_mode)
+    validate_relationship_score_version(relationship_score_version, zodiac_type)
     city1, nation1 = resolve_location(city1, nation1, lat1, lng1)
     city2, nation2 = resolve_location(city2, nation2, lat2, lng2)
 
@@ -778,7 +936,7 @@ def generate_synastry_chart(
         first_subject=person1,
         second_subject=person2,
         include_house_comparison=True,
-        include_relationship_score=include_relationship_score,
+        include_relationship_score=include_relationship_score and relationship_score_version == "v1",
         **ASPECT_SETTINGS,
     )
 
@@ -797,11 +955,16 @@ def generate_synastry_chart(
     if exclude_derived_points:
         result["applied_settings"]["exclude_derived_points"] = True
     report_polar_fallback(result, house_system, {"person1": person1, "person2": person2})
+    report_ephemeris_omissions(result, {"person1": person1, "person2": person2})
     
     # Add relationship score if available
-    if include_relationship_score and synastry_data.relationship_score:
+    if include_relationship_score and relationship_score_version == "v2":
+        result["relationship_score"] = relationship_score_v2(person1, person2)
+        result["applied_settings"]["relationship_score_version"] = "v2"
+    elif include_relationship_score and synastry_data.relationship_score:
         score = synastry_data.relationship_score
         result["relationship_score"] = {
+            "version": "v1",
             "value": score.score_value,
             "description": score.score_description,
             # Sun signs in the same quadruplicity, per Discepolo
@@ -978,6 +1141,7 @@ def generate_transit_chart(
     if exclude_derived_points:
         result["applied_settings"]["exclude_derived_points"] = True
     report_polar_fallback(result, house_system, {"natal": natal, "transit": transit})
+    report_ephemeris_omissions(result, {"natal": natal, "transit": transit})
     
     # Generate and save images if requested
     if output_format in ("images", "all"):
@@ -1138,6 +1302,7 @@ def generate_composite_chart(
     if exclude_derived_points:
         result["applied_settings"]["exclude_derived_points"] = True
     report_polar_fallback(result, house_system, {"person1": person1, "person2": person2}, matched)
+    report_ephemeris_omissions(result, {"person1": person1, "person2": person2})
 
     # Generate and save images if requested
     if output_format in ("images", "all"):
@@ -1360,6 +1525,7 @@ def generate_planetary_return(
     if exclude_derived_points:
         result["applied_settings"]["exclude_derived_points"] = True
     report_polar_fallback(result, house_system, {"return": return_subject})
+    report_ephemeris_omissions(result, {"return": return_subject})
     
     # Generate and save images if requested
     if output_format in ("images", "all"):
@@ -1475,6 +1641,7 @@ def generate_event_chart(
     if exclude_derived_points:
         result["applied_settings"]["exclude_derived_points"] = True
     report_polar_fallback(result, house_system, {"event": event_subject})
+    report_ephemeris_omissions(result, {"event": event_subject})
     
     # Generate and save images if requested
     if output_format in ("images", "all"):
@@ -1560,6 +1727,7 @@ def get_current_positions(
         "text": context_text(now, data_tag="moment"),
     }
     report_polar_fallback(result, house_system, {"now": now})
+    report_ephemeris_omissions(result, {"now": now})
     
     # Add lunar phase if available
     if now.lunar_phase:
@@ -1661,6 +1829,7 @@ def get_aspects(
     if exclude_derived_points:
         result["applied_settings"]["exclude_derived_points"] = True
     report_polar_fallback(result, house_system, {"subject": subject})
+    report_ephemeris_omissions(result, {"subject": subject})
     
     logger.info(f"Found {len(aspects_list)} aspects")
     return result
@@ -1772,6 +1941,7 @@ def get_synastry_aspects(
     if exclude_derived_points:
         result["applied_settings"]["exclude_derived_points"] = True
     report_polar_fallback(result, house_system, {"person1": person1, "person2": person2})
+    report_ephemeris_omissions(result, {"person1": person1, "person2": person2})
     
     logger.info(f"Found {len(aspects_list)} synastry aspects")
     return result
@@ -1876,9 +2046,14 @@ def get_chart_patterns(
     if exclude_derived_points:
         result["applied_settings"]["exclude_derived_points"] = True
     report_polar_fallback(result, house_system, {"subject": subject})
+    report_ephemeris_omissions(result, {"subject": subject})
 
     logger.info(f"Found {len(patterns)} patterns")
     return result
+
+
+# Tools in their own modules register on `mcp` when imported.
+from . import sky, techniques  # noqa: E402,F401
 
 
 # =============================================================================
@@ -1889,9 +2064,8 @@ def warm_up() -> None:
     """
     Cast one chart so kerykeion's lazy imports happen before serving.
 
-    kerykeion imports libephemeris (and with it erfa and numpy) the first time
-    a subject is built, from its fixed-star catalog. On Windows, loading those
-    native extensions blocks while the stdio transport's reader thread has a
+    kerykeion imports libephemeris's compiled core the first time a subject
+    is built. On Windows, loading a native extension blocks while the stdio transport's reader thread has a
     read pending on stdin, so a tool call that triggered it froze the whole
     event loop until the client sent another message: a batch of calls from
     Claude Desktop then timed out together. Done here, nothing is reading yet.

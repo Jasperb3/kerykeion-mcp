@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.4.0
+
+### Changed
+- **kerykeion 6.1.1** (`kerykeion[swiss]>=6.1.1,<6.2`), still on the Swiss Ephemeris backend, so positions are unchanged. Its libephemeris dependency is now 4.1, a compiled core that no longer brings skyfield, erfa or numpy. `warm_up()` still loads it before serving, and no tool loads a native module afterwards (tested).
+- **Contract addition:** the v1 `relationship_score` block carries `version: "v1"`.
+
+### Added
+Eight tools for the kerykeion 6 techniques the server didn't expose. Each groups related techniques under one `kind`/`technique`/`analyses` parameter to keep Claude Desktop's tool list short (18 tools in all).
+- **`find_sky_events`**: sign ingresses, sign periods, retrograde stations and periods, lunations, eclipses (global, or visible from a place with magnitude and obscuration), void-of-course Moons, and exact aspects between two planets, over a date range. Times are in the caller's zone. Each kind caps its range (366 days to 20 years) so a response stays chat-sized.
+- **`get_daily_almanac`**: sunrise, sunset and twilight, the 24 planetary hours and the one running at a given time, the Moon's phase, sign, rise and set, and whether it is void of course.
+- **`get_transit_timeline`**: each transit to a birth chart over up to a year, with applying start, exact moment and separating end. Mars to Pluto, Chiron and the North Node by default; the Sun, Mercury and Venus shorten the range to 92 days.
+- **`get_time_lords`**: annual profections, firdaria, zodiacal releasing from Fortune or Spirit (the current branch expanded).
+- **`get_directions`**: solar arc (with kerykeion's own text), secondary progressions, and primary directions dated within an age window.
+- **`analyze_chart`**: dominants (modern, almuten figuris or elemental), mutual receptions, midpoints aspected by the 8th-harmonic aspects, prominent fixed stars, horary indicators, planetary phenomena.
+- **`get_astrocartography`**: each planet's MC, IC, ASC and DSC lines, summarised, and the lines within a distance of given places.
+- **`generate_relocated_chart`**: the birth moment cast for another place, with text and wheel as for a natal chart, including the polar fallback.
+- **`relationship_score_version="v2"`** on `generate_synastry_chart`: kerykeion 6.1's opt-in rewrite of Discepolo's score, listing each scoring contact. It is refused for Sidereal charts (it scores Tropical positions only).
+- Prompts `year_ahead_prompt` and `relocation_prompt`. `SERVER_INSTRUCTIONS` say which tool answers which question, and when the immanuel server is the better choice.
+- README: updating a Windows install.
+- `.gitattributes`, so a Windows clone no longer shows every file modified from line endings alone.
+
+### Fixed
+- **Points the Swiss Ephemeris can't calculate are reported.** Outside 1800-2400 (the asteroid file's range) a chart came back without Chiron and with no warning. Every chart tool now adds a `warnings` entry and a `Warning:` line before the text (`report_ephemeris_omissions`).
+
+### Internal
+- Run as `python -m kerykeion_mcp.server` (Claude Desktop), `server.py` aliases itself as `kerykeion_mcp.server`, so the tools in `sky.py` and `techniques.py` register on the server that runs. A test launches the server that way and checks the tool list.
+- `natal_subject()` and `single_chart_response()` are the natal chart's casting and response paths, shared with the new tools. `payload.compact()` trims kerykeion models for chat.
+
 ## Unreleased
 
 ### Fixed
