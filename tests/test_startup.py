@@ -69,3 +69,35 @@ def test_missing_ephemeris_files_exit_with_one_readable_line(tmp_path):
     errors = [line for line in done.stderr.splitlines() if line.startswith("ERROR:")]
     assert len(errors) == 1 and "sepl_18.se1" in errors[0] and str(tmp_path) in errors[0], done.stderr
     assert "swisseph_setup" in errors[0]
+
+
+def test_tools_in_their_own_modules_are_served_when_run_with_dash_m(tmp_path):
+    """
+    Claude Desktop runs `python -m kerykeion_mcp.server`, so server.py is
+    __main__; the tool modules must register on that server, not on a second
+    copy of the module.
+    """
+    import json
+    import subprocess
+    messages = [
+        {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+            "protocolVersion": "2024-11-05", "capabilities": {},
+            "clientInfo": {"name": "test", "version": "0"}}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+    ]
+    proc = subprocess.Popen([sys.executable, "-m", "kerykeion_mcp.server"], cwd=tmp_path,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    try:
+        for message in messages:
+            proc.stdin.write(json.dumps(message) + "\n")
+            proc.stdin.flush()
+        replies = {}
+        while 1 not in replies:
+            reply = json.loads(proc.stdout.readline())
+            replies[reply.get("id")] = reply
+    finally:
+        proc.kill()
+        proc.wait(timeout=30)
+    names = {tool["name"] for tool in replies[1]["result"]["tools"]}
+    assert {"generate_natal_chart", "find_sky_events", "get_daily_almanac"} <= names
