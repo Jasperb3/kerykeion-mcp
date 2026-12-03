@@ -42,6 +42,7 @@ def test_no_tool_loads_a_native_module_after_warm_up(birth_rome, tmp_output_dir)
     server.generate_natal_chart(output_format="all", **birth_rome)
     sky.find_sky_events(kind="eclipses", start_date="2024-01-01", end_date="2024-12-31", lat=41.9, lng=12.5)
     sky.get_daily_almanac(date="2024-04-01", lat=41.9, lng=12.5, tz_str="Europe/Rome")
+    sky.get_transit_timeline(start_date="2026-01-01", end_date="2026-01-31", **birth_rome)
     techniques.analyze_chart(analyses=list(techniques.ANALYSES), **birth_rome)
     techniques.get_astrocartography(**birth_rome)
     for technique in techniques.DIRECTION_TECHNIQUES:

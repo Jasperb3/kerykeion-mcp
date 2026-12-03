@@ -8,12 +8,13 @@ birth chart. Every time is given in the caller's zone (tz_str, default UTC).
 """
 
 import logging
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Literal, Optional
 
 import pytz
 from kerykeion import (
     EclipseFactory,
+    EphemerisDataFactory,
     LunationFinderFactory,
     MoonPhaseDetailsFactory,
     MundaneAspectFactory,
@@ -21,12 +22,24 @@ from kerykeion import (
     RetrogradeStationFactory,
     SignIngressFactory,
     SunTimesFactory,
+    TransitsTimeRangeFactory,
     VoidOfCourseMoonFactory,
 )
 from email.utils import parsedate_to_datetime
 
 from .payload import compact
-from .server import ACTIVE_POINTS, SubjectFactory, handle_chart_errors, mcp
+from .server import (
+    ACTIVE_POINTS,
+    ASPECT_SETTINGS,
+    DERIVED_POINTS,
+    SubjectFactory,
+    build_applied_settings,
+    handle_chart_errors,
+    mcp,
+    natal_subject,
+    report_ephemeris_omissions,
+    report_polar_fallback,
+)
 from .validation import (
     ChartInputError,
     validate_clock_time,
@@ -283,3 +296,120 @@ def get_daily_almanac(
         }, tz),
         "void_of_course": void,
     }
+
+
+# Transiting planets a timeline follows by default: the ones a forecast
+# reads. The Sun, Mercury and Venus perfect several hundred aspects a year.
+SLOW_TRANSITS = ["Mars", "Jupiter", "Saturn", "Uranus", "Neptune", "Pluto", "Chiron", "True_North_Lunar_Node"]
+FAST_TRANSITS = ["Sun", "Mercury", "Venus"]
+TIMELINE_MAX_DAYS = {"slow": 366, "fast": 92}
+
+
+@mcp.tool()
+@handle_chart_errors
+def get_transit_timeline(
+    name: str,
+    year: int,
+    month: int,
+    day: int,
+    hour: int,
+    minute: int,
+    lat: float,
+    lng: float,
+    tz_str: str,
+    start_date: str,
+    end_date: str,
+    transiting_planets: Optional[list[str]] = None,
+    max_orb: float = 1.0,
+    output_tz_str: str = "UTC",
+    exclude_derived_points: bool = False,
+    city: str = "",
+    nation: str = "",
+    house_system: str = "P",
+    zodiac_type: str = "Tropical",
+    sidereal_mode: Optional[str] = None,
+) -> dict:
+    """
+    Every transit to a birth chart over a date range, with when it comes
+    into orb, its exact moment (to the minute) and when it leaves orb. A
+    retrograde planet that crosses a point three times gives three events.
+    Use it for "when does Saturn square my Sun?" and to plan a year;
+    generate_transit_chart shows the transits at a single moment.
+
+    Args:
+        name, year, month, day, hour, minute, lat, lng, tz_str: Birth data
+        start_date: First day, YYYY-MM-DD
+        end_date: Last day, YYYY-MM-DD (included); at most 366 days, or 92
+            when the Sun, Mercury or Venus are among transiting_planets
+        transiting_planets: Default Mars, Jupiter, Saturn, Uranus, Neptune,
+            Pluto, Chiron and the North Node; add "Sun", "Mercury", "Venus"
+            for a shorter range. The Moon is refused (a daily ephemeris
+            can't time it; use generate_transit_chart for a moment)
+        max_orb: Report contacts that come within this orb, 0-5 degrees
+            (default 1); a contact that only grazes its wider orb is left out
+        output_tz_str: IANA timezone for the times (default "UTC")
+        exclude_derived_points: Drop transits to the Descendant, IC and South Node
+        city, nation, house_system, zodiac_type, sidereal_mode: As for
+            generate_natal_chart
+
+    Returns:
+        dict: status, applied_settings, count and events in time order
+        (transiting, natal, aspect, applying_start, exact, separating_end, min_orb)
+    """
+    planets = list(transiting_planets or SLOW_TRANSITS)
+    if "Moon" in planets:
+        raise ChartInputError(
+            "The Moon can't be in a transit timeline: it moves about 13 degrees a day, "
+            "faster than the daily ephemeris the timeline samples.",
+            hint="Use generate_transit_chart for the Moon at a moment, or find_sky_events.")
+    unknown = [planet for planet in planets if planet not in SLOW_TRANSITS + FAST_TRANSITS]
+    if unknown:
+        raise ChartInputError(f"Unknown transiting planet(s): {', '.join(unknown)}.",
+                              hint=f"Valid: {', '.join(FAST_TRANSITS + SLOW_TRANSITS)}")
+    speed = "fast" if set(planets) & set(FAST_TRANSITS) else "slow"
+    start, end = validate_date_range(start_date, end_date, TIMELINE_MAX_DAYS[speed],
+                                     "transit timeline" + (" with the Sun, Mercury or Venus" if speed == "fast" else ""))
+    if not 0 < max_orb <= 5:
+        raise ChartInputError(f"max_orb {max_orb:g} is outside 0-5 degrees.")
+    validate_timezone(output_tz_str)
+    subject, house_system, zodiac_type, sidereal_mode = natal_subject(
+        name, year, month, day, hour, minute, lat, lng, tz_str, city, nation,
+        house_system, zodiac_type, sidereal_mode)
+    logger.info(f"Transit timeline from {start} to {end}")
+
+    # The ephemeris carries every point, not just the transiting planets:
+    # kerykeion pairs only points active in both charts, so leaving Mercury
+    # out of the transits would also drop every transit *to* natal Mercury.
+    # The transiting side is filtered below instead.
+    ephemeris = EphemerisDataFactory(
+        datetime(start.year, start.month, start.day), datetime(end.year, end.month, end.day) + timedelta(days=1),
+        step_type="days", step=1, lat=lat, lng=lng, tz_str="UTC", max_days=None,
+        zodiac_type=zodiac_type, sidereal_mode=sidereal_mode, active_points=ACTIVE_POINTS,
+    ).get_ephemeris_data_as_astrological_subjects()
+    found = TransitsTimeRangeFactory(
+        subject, ephemeris, active_points=ACTIVE_POINTS, active_aspects=ASPECT_SETTINGS["active_aspects"],
+    ).get_transit_events(refine_exact_moments=True).events
+
+    events = []
+    for event in found:
+        if event.p1_name not in planets or event.min_orb > max_orb:
+            continue
+        if exclude_derived_points and event.p2_name in DERIVED_POINTS:
+            continue
+        record = {"transiting": event.p1_name, "natal": event.p2_name, "aspect": event.aspect,
+                  "applying_start": event.applying_start, "exact": event.exact_moment,
+                  "separating_end": event.separating_end, "min_orb": event.min_orb}
+        events.append({k: v for k, v in record.items() if v is not None})
+    events = compact(events, pytz.timezone(output_tz_str))
+    events.sort(key=lambda e: e["exact"])
+
+    settings = build_applied_settings(house_system, zodiac_type, sidereal_mode)
+    settings.update(start_date=start.isoformat(), end_date=end.isoformat(), transiting_planets=planets,
+                    max_orb=max_orb, output_tz_str=output_tz_str)
+    if exclude_derived_points:
+        settings["exclude_derived_points"] = True
+    result = {"status": "success", "subject_name": name, "applied_settings": settings,
+              "count": len(events), "events": events}
+    report_polar_fallback(result, house_system, {"natal": subject})
+    report_ephemeris_omissions(result, {"natal": subject})
+    return result

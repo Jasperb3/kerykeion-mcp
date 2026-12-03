@@ -129,3 +129,56 @@ def test_daily_almanac_for_rome():
 def test_daily_almanac_rejects_a_bad_time():
     result = get_daily_almanac(date="2024-04-01", time="25:00", lat=41.9, lng=12.5, tz_str="Europe/Rome")
     assert result["status"] == "error"
+
+
+# --- transit timeline ----------------------------------------------------------
+
+from kerykeion_mcp.sky import get_transit_timeline  # noqa: E402
+
+
+def timeline(birth, **kwargs):
+    result = get_transit_timeline(**birth, **kwargs)
+    assert result["status"] == "success", result
+    return result
+
+
+def test_timeline_dates_a_slow_transit_to_the_minute(birth_rome):
+    result = timeline(birth_rome, start_date="2026-01-01", end_date="2026-12-31")
+    (hit,) = [e for e in result["events"]
+              if (e["transiting"], e["natal"], e["aspect"]) == ("Saturn", "Mercury", "sextile")]
+    assert hit["exact"].startswith("2026-04-02T10:30")
+    assert hit["applying_start"] < hit["exact"] < hit["separating_end"]
+    assert {e["transiting"] for e in result["events"]} <= {
+        "Mars", "Jupiter", "Saturn", "Uranus", "Neptune", "Pluto", "Chiron", "True_North_Lunar_Node"}
+    assert all(e["min_orb"] <= 1.0 for e in result["events"])
+
+
+def test_timeline_is_in_time_order_and_in_the_requested_zone(birth_rome):
+    result = timeline(birth_rome, start_date="2026-01-01", end_date="2026-06-30", output_tz_str="Europe/Rome")
+    exacts = [e["exact"] for e in result["events"]]
+    assert exacts == sorted(exacts)
+    assert result["events"][0]["exact"].endswith(("+01:00", "+02:00"))
+
+
+def test_fast_planets_shorten_the_range(birth_rome):
+    assert get_transit_timeline(**birth_rome, start_date="2026-01-01", end_date="2026-12-31",
+                                transiting_planets=["Venus"])["status"] == "error"
+    result = timeline(birth_rome, start_date="2026-01-01", end_date="2026-03-31", transiting_planets=["Venus"])
+    assert {e["transiting"] for e in result["events"]} == {"Venus"}
+
+
+def test_the_moon_is_refused(birth_rome):
+    result = get_transit_timeline(**birth_rome, start_date="2026-01-01", end_date="2026-01-31",
+                                  transiting_planets=["Moon"])
+    assert result["status"] == "error" and "Moon" in result["error"]
+
+
+def test_exclude_derived_points_drops_mirrored_natal_points(birth_rome):
+    result = timeline(birth_rome, start_date="2026-01-01", end_date="2026-12-31", exclude_derived_points=True)
+    assert not {e["natal"] for e in result["events"]} & {"Descendant", "Imum_Coeli", "True_South_Lunar_Node"}
+
+
+def test_every_natal_point_is_a_target_whatever_the_transiting_planets(birth_rome):
+    result = timeline(birth_rome, start_date="2026-01-01", end_date="2026-12-31")
+    natal = {e["natal"] for e in result["events"]}
+    assert {"Sun", "Moon", "Mercury", "Venus", "Ascendant", "Medium_Coeli"} <= natal
