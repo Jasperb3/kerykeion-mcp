@@ -14,11 +14,20 @@ _STARTED = time.perf_counter()
 import functools
 import logging
 import re
+import sys
 from datetime import datetime
 from typing import Optional, Literal
 
 import pytz
 import swisseph as swe
+
+# `python -m kerykeion_mcp.server` (how Claude Desktop launches it) runs this
+# file as __main__. The tool modules imported at the end register on this
+# module's `mcp`; without the alias their `from .server import mcp` would load
+# a second copy of this file and register on a server that never runs.
+if __name__ == "__main__":
+    sys.modules.setdefault("kerykeion_mcp.server", sys.modules[__name__])
+
 from mcp.server.fastmcp import FastMCP
 from kerykeion import (
     AstrologicalSubjectFactory,
@@ -1879,6 +1888,10 @@ def get_chart_patterns(
 
     logger.info(f"Found {len(patterns)} patterns")
     return result
+
+
+# Tools in their own modules register on `mcp` when imported.
+from . import sky  # noqa: E402,F401
 
 
 # =============================================================================

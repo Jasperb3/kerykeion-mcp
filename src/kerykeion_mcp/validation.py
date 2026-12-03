@@ -8,7 +8,8 @@ the caller actually receives. Cosmetic parameters (theme, language) are still
 coerced to a sane default since they don't change the astrological content.
 """
 
-from datetime import datetime
+import re
+from datetime import date, datetime
 from typing import Optional
 
 import pytz
@@ -196,3 +197,48 @@ def validate_timezone(tz_str: str, label: str = "") -> None:
                 "'America/New_York', 'Asia/Tokyo'."
             ),
         ) from e
+
+
+def validate_date(value: str, field: str) -> date:
+    """Parse a YYYY-MM-DD date; raises ChartInputError if it isn't one."""
+    try:
+        return date.fromisoformat(value)
+    except (TypeError, ValueError) as e:
+        raise ChartInputError(
+            f"{field} '{value}' is not a date.",
+            hint="Give dates as YYYY-MM-DD, e.g. '2026-03-20'.",
+        ) from e
+
+
+def validate_date_range(start_date: str, end_date: str, max_days: int, what: str) -> tuple[date, date]:
+    """
+    Parse an inclusive date range no longer than `max_days`.
+
+    The caps keep a response chat-sized (a year of planet-to-planet aspects
+    is already about 60 KB); a longer span is split into several calls.
+    """
+    start = validate_date(start_date, "start_date")
+    end = validate_date(end_date, "end_date")
+    if end < start:
+        raise ChartInputError(
+            f"start_date {start} must be on or before end_date {end}.",
+            hint="Swap the two dates.",
+        )
+    if (end - start).days + 1 > max_days:
+        raise ChartInputError(
+            f"A {what} search covers at most {max_days} days; "
+            f"{start} to {end} is {(end - start).days + 1}.",
+            hint="Split the range into several calls.",
+        )
+    return start, end
+
+
+def validate_clock_time(value: str) -> tuple[int, int]:
+    """Parse an HH:MM time of day; raises ChartInputError if it isn't one."""
+    match = re.fullmatch(r"(\d{1,2}):(\d{2})", value or "")
+    if not match or int(match[1]) > 23 or int(match[2]) > 59:
+        raise ChartInputError(
+            f"time '{value}' is not a time of day.",
+            hint="Give the time as HH:MM on a 24-hour clock, e.g. '09:30' or '21:05'.",
+        )
+    return int(match[1]), int(match[2])
