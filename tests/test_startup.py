@@ -38,7 +38,16 @@ def test_warm_up_loads_the_lazy_native_modules():
 def test_no_tool_loads_a_native_module_after_warm_up(birth_rome, tmp_output_dir):
     server.warm_up()
     before = native_modules()
+    from kerykeion_mcp import sky, techniques
     server.generate_natal_chart(output_format="all", **birth_rome)
+    sky.find_sky_events(kind="eclipses", start_date="2024-01-01", end_date="2024-12-31", lat=41.9, lng=12.5)
+    sky.get_daily_almanac(date="2024-04-01", lat=41.9, lng=12.5, tz_str="Europe/Rome")
+    techniques.analyze_chart(analyses=list(techniques.ANALYSES), **birth_rome)
+    techniques.get_astrocartography(**birth_rome)
+    for technique in techniques.DIRECTION_TECHNIQUES:
+        techniques.get_directions(technique=technique, **birth_rome)
+    for technique in techniques.TIME_LORD_TECHNIQUES:
+        techniques.get_time_lords(technique=technique, **birth_rome)
     assert native_modules() - before == set()
 
 

@@ -553,6 +553,60 @@ mcp = FastMCP(
 )
 
 
+def single_chart_response(
+    subject,
+    chart_type: str,
+    house_system: str,
+    zodiac_type: str,
+    sidereal_mode: Optional[str],
+    theme: str,
+    language: str,
+    chart_style: str,
+    exclude_derived_points: bool,
+    output_format: str,
+    output_dir: Optional[str],
+) -> dict:
+    """
+    The response for a one-wheel chart of `subject` (natal, relocated): its
+    text, applied_settings, warnings and, if asked, the wheel images.
+
+    `chart_type` labels the response, the text's <chart_analysis> element
+    (kerykeion builds both as natal chart data) and the image file names.
+    """
+    chart_data = ChartDataFactory.create_natal_chart_data(subject, **ASPECT_SETTINGS)
+    if exclude_derived_points:
+        chart_data.aspects = drop_derived_aspects(chart_data.aspects)
+
+    label = chart_type.lower()
+    result = {
+        "status": "success",
+        "chart_type": chart_type,
+        "chart_style": chart_style,
+        "subject_name": subject.name,
+        "applied_settings": build_applied_settings(
+            house_system, zodiac_type, sidereal_mode, theme=theme, language=language, chart_style=chart_style
+        ),
+        "text": context_text(chart_data, chart_type=None if chart_type == "Natal" else chart_type),
+    }
+    if exclude_derived_points:
+        result["applied_settings"]["exclude_derived_points"] = True
+    report_polar_fallback(result, house_system, {label: subject})
+    report_ephemeris_omissions(result, {label: subject})
+
+    if output_format in ("images", "all"):
+        drawer = ChartDrawer(
+            chart_data=chart_data,
+            theme=theme,
+            chart_language=language,
+        )
+        svg_string = get_svg_by_style(drawer, chart_style)
+        result.update(generate_and_save_images(
+            svg_string=svg_string,
+            chart_name=f"{label}_{chart_style}_{subject.name}",
+            output_dir=output_dir,
+        ))
+    return result
+
 # =============================================================================
 # PROMPTS - Pre-defined conversation starters
 # =============================================================================
@@ -675,45 +729,9 @@ def generate_natal_chart(
         name, year, month, day, hour, minute, lat, lng, tz_str, city, nation,
         house_system, zodiac_type, sidereal_mode)
 
-    # Create chart data
-    chart_data = ChartDataFactory.create_natal_chart_data(subject, **ASPECT_SETTINGS)
-
-    # Build response
-    if exclude_derived_points:
-        chart_data.aspects = drop_derived_aspects(chart_data.aspects)
-
-    result = {
-        "status": "success",
-        "chart_type": "Natal",
-        "chart_style": chart_style,
-        "subject_name": name,
-        "applied_settings": build_applied_settings(
-            house_system, zodiac_type, sidereal_mode, theme=theme, language=language, chart_style=chart_style
-        ),
-        "text": context_text(chart_data),
-    }
-    if exclude_derived_points:
-        result["applied_settings"]["exclude_derived_points"] = True
-    report_polar_fallback(result, house_system, {"natal": subject})
-    report_ephemeris_omissions(result, {"natal": subject})
-
-    # Generate and save images if requested
-    if output_format in ("images", "all"):
-        drawer = ChartDrawer(
-            chart_data=chart_data,
-            theme=theme,
-            chart_language=language,
-        )
-        svg_string = get_svg_by_style(drawer, chart_style)
-
-        # Save images to files
-        image_paths = generate_and_save_images(
-            svg_string=svg_string,
-            chart_name=f"natal_{chart_style}_{name}",
-            output_dir=output_dir,
-        )
-        result.update(image_paths)
-
+    result = single_chart_response(
+        subject, "Natal", house_system, zodiac_type, sidereal_mode, theme, language,
+        chart_style, exclude_derived_points, output_format, output_dir)
     logger.info("Natal chart generated")
     return result
 
@@ -1945,7 +1963,7 @@ def get_chart_patterns(
 
 
 # Tools in their own modules register on `mcp` when imported.
-from . import sky  # noqa: E402,F401
+from . import sky, techniques  # noqa: E402,F401
 
 
 # =============================================================================
