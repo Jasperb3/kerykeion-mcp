@@ -502,6 +502,29 @@ This server provides tools to generate astrological charts including:
 - Planetary return charts (Solar, Lunar returns)
 - Current planetary positions
 
+And techniques beyond the wheel (which tool for which question):
+- find_sky_events: when something happens in the sky, for everyone -- sign
+  ingresses, retrograde stations and periods, lunations, eclipses,
+  void-of-course Moons, planet-to-planet aspects -- with exact times in the
+  caller's timezone. Use it to date or verify any forecast or calendar entry
+  rather than recalling dates from memory.
+- get_daily_almanac: one day at one place -- sunrise/sunset, planetary
+  hours, the Moon's phase and sign, and whether it is void of course.
+- get_transit_timeline: when transits to a birth chart begin, perfect and
+  end over a date range. (For the transits at a single moment use
+  generate_transit_chart; the immanuel server's transit-to-natal tools
+  cover the same moment-in-time question.)
+- get_time_lords: profections, firdaria and zodiacal releasing -- which
+  planet and sign "rule" a year or chapter of life.
+- get_directions: solar arc, secondary progressions and primary directions.
+- analyze_chart: dominants, mutual receptions, midpoints, fixed stars,
+  horary indicators, planetary phenomena.
+- get_astrocartography and generate_relocated_chart: which planetary lines
+  run near a place, and the birth chart cast for that place.
+For a year ahead, combine get_time_lords (profections, zodiacal releasing),
+get_transit_timeline and find_sky_events (stations, eclipses). Time lords,
+directions and relocation all depend on an accurate birth time.
+
 All tools operate in OFFLINE mode - you must provide:
 - Latitude (lat): Positive for North, negative for South
 - Longitude (lng): Positive for East, negative for West
@@ -668,6 +691,40 @@ def transit_prompt() -> str:
 
 Then use the generate_transit_chart tool to show which transiting planets 
 are making aspects to my natal positions."""
+
+
+@mcp.prompt()
+def year_ahead_prompt() -> str:
+    """Prompt template for a year-ahead forecast from time lords, transits and sky events."""
+    return """I'd like a forecast for my year ahead. Please ask me for:
+1. My birth data (name, date, time, location coordinates, timezone), and how
+   sure I am of the birth time
+2. The start date of the year I want covered (default: today)
+
+Then:
+- get_time_lords with technique "profections" for the year's house and lord,
+  and "zodiacal_releasing" (lot "spirit" for career, "fortune" for body and
+  circumstances) for the larger chapter and any peak period
+- get_transit_timeline for the year, focusing on transits to the profected
+  lord and the angles
+- find_sky_events with kind "stations" and "eclipses" for the year, and note
+  any that fall on my natal points
+Weave these into one narrative by season, with dates, and say which parts
+rely on the birth time."""
+
+
+@mcp.prompt()
+def relocation_prompt() -> str:
+    """Prompt template for comparing places through astrocartography and relocated charts."""
+    return """I'd like to know how different places might feel for me astrologically.
+Please ask me for:
+1. My birth data (name, date, time, location coordinates, timezone)
+2. The places I'm considering (names, or coordinates and timezones)
+
+Then use get_astrocartography with those places as locations to find the
+planetary lines near each, and generate_relocated_chart for the most
+interesting ones to see which houses the planets move into and what rises
+there. Compare the places side by side."""
 
 
 # =============================================================================
