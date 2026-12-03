@@ -242,3 +242,18 @@ def validate_clock_time(value: str) -> tuple[int, int]:
             hint="Give the time as HH:MM on a 24-hour clock, e.g. '09:30' or '21:05'.",
         )
     return int(match[1]), int(match[2])
+
+
+def validate_relationship_score_version(version: str, zodiac_type: str) -> None:
+    """
+    Check the relationship score version. v2 scores Tropical, apparent
+    geocentric longitudes only (kerykeion's documented input contract), so a
+    Sidereal synastry is refused rather than scored with the other zodiac.
+    """
+    if version not in ("v1", "v2"):
+        raise ChartInputError(
+            f"Unknown relationship_score_version '{version}'.", hint="Valid versions are: v1, v2")
+    if version == "v2" and zodiac_type != "Tropical":
+        raise ChartInputError(
+            "relationship_score_version 'v2' scores Tropical positions only.",
+            hint="Use zodiac_type='Tropical' with v2, or relationship_score_version='v1'.")

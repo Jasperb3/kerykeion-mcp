@@ -441,3 +441,37 @@ def test_valid_themes_are_the_ones_kerykeion_has():
     from kerykeion.schemas import literals
     from kerykeion_mcp.validation import VALID_THEMES
     assert sorted(VALID_THEMES) == sorted(typing.get_args(literals.KerykeionChartTheme))
+
+
+def synastry(birth_rome, birth_london, **kwargs):
+    return generate_synastry_chart(
+        **{f"{k}1": v for k, v in birth_rome.items()}, **{f"{k}2": v for k, v in birth_london.items()},
+        output_format="text", **kwargs)
+
+
+def test_relationship_score_defaults_to_v1(birth_rome, birth_london):
+    result = synastry(birth_rome, birth_london)
+    assert result["relationship_score"]["version"] == "v1"
+    assert "relationship_score_version" not in result["applied_settings"]
+
+
+def test_relationship_score_v2_lists_its_contacts(birth_rome, birth_london):
+    result = synastry(birth_rome, birth_london, relationship_score_version="v2")
+    score = result["relationship_score"]
+    assert score["version"] == "v2"
+    bonus = 5 if score["destiny_bonus_awarded"] else 0  # Discepolo's destiny-sign bonus
+    assert score["value"] == sum(c["points"] for c in score["contacts"]) + bonus
+    assert all({"p1_name", "p2_name", "aspect", "orbit", "rule", "points"} <= set(c) for c in score["contacts"])
+    assert result["applied_settings"]["relationship_score_version"] == "v2"
+
+
+def test_relationship_score_v2_refuses_sidereal(birth_rome, birth_london):
+    result = synastry(birth_rome, birth_london, relationship_score_version="v2",
+                      zodiac_type="Sidereal", sidereal_mode="LAHIRI")
+    assert result["status"] == "error"
+    assert "Tropical" in result["error"] + result["hint"]
+
+
+def test_unknown_relationship_score_version(birth_rome, birth_london):
+    result = synastry(birth_rome, birth_london, relationship_score_version="v3")
+    assert result["status"] == "error"

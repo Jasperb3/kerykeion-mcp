@@ -39,6 +39,7 @@ from kerykeion import (
     KerykeionException,
     to_context,
 )
+from kerykeion.relationship_score.v2 import RelationshipScoreFactoryV2
 from kerykeion.settings.config_constants import V5_DEFAULT_ACTIVE_POINTS
 
 from . import engine
@@ -63,6 +64,7 @@ from .validation import (
     validate_coordinates,
     validate_datetime_fields,
     validate_timezone,
+    validate_relationship_score_version,
     VALID_HOUSE_SYSTEMS,
 )
 
@@ -607,6 +609,27 @@ def single_chart_response(
         ))
     return result
 
+def relationship_score_v2(person1, person2) -> dict:
+    """The relationship score v2 block: kerykeion 6.1's opt-in Discepolo rewrite."""
+    score = RelationshipScoreFactoryV2(person1, person2).get_relationship_score()
+    return {
+        "version": "v2",
+        "value": score.score_value,
+        "description": score.score_description,
+        "is_destiny_sign": score.is_destiny_sign,
+        "destiny_bonus_awarded": score.destiny_bonus_awarded,
+        "contacts": [
+            {k: getattr(contact, k) for k in ("p1_name", "p2_name", "aspect", "orbit", "rule", "points")}
+            for contact in score.contacts
+        ],
+        "scale": "0-44+ (Discepolo method, v2)",
+        "note": (
+            "Counts specific aspect contacts per Ciro Discepolo's method; "
+            "one lens among many, not a verdict on relationship viability."
+        ),
+    }
+
+
 # =============================================================================
 # PROMPTS - Pre-defined conversation starters
 # =============================================================================
@@ -756,6 +779,7 @@ def generate_synastry_chart(
     sidereal_mode: Optional[str] = None,
     exclude_derived_points: bool = False,
     include_relationship_score: bool = True,
+    relationship_score_version: Literal["v1", "v2"] = "v1",
     output_format: OutputFormat = "all",
     output_dir: Optional[str] = None,
     chart_style: ChartStyle = "full",
@@ -795,6 +819,10 @@ def generate_synastry_chart(
             Descendant, IC or South Node (each mirrors one to the Ascendant, MC or
             North Node) and any aspect between two angles. Default False.
         include_relationship_score: Include compatibility score calculation
+        relationship_score_version: "v1" (default) or "v2", kerykeion 6.1's
+            rewrite of Discepolo's score: all nine luminary pairs, Venus-Mars
+            contacts in both directions, and each scoring contact listed with
+            its orb and points. v2 needs zodiac_type "Tropical".
         output_format: "text", "images", or "all"
         output_dir: Directory to save chart images (optional)
         chart_style: "full", "wheel_only", or "aspect_grid"
@@ -817,6 +845,7 @@ def generate_synastry_chart(
     chart_style = validate_chart_style(chart_style)
     zodiac_type = validate_zodiac_type(zodiac_type)
     sidereal_mode = validate_sidereal_mode(zodiac_type, sidereal_mode)
+    validate_relationship_score_version(relationship_score_version, zodiac_type)
     city1, nation1 = resolve_location(city1, nation1, lat1, lng1)
     city2, nation2 = resolve_location(city2, nation2, lat2, lng2)
 
@@ -850,7 +879,7 @@ def generate_synastry_chart(
         first_subject=person1,
         second_subject=person2,
         include_house_comparison=True,
-        include_relationship_score=include_relationship_score,
+        include_relationship_score=include_relationship_score and relationship_score_version == "v1",
         **ASPECT_SETTINGS,
     )
 
@@ -872,9 +901,13 @@ def generate_synastry_chart(
     report_ephemeris_omissions(result, {"person1": person1, "person2": person2})
     
     # Add relationship score if available
-    if include_relationship_score and synastry_data.relationship_score:
+    if include_relationship_score and relationship_score_version == "v2":
+        result["relationship_score"] = relationship_score_v2(person1, person2)
+        result["applied_settings"]["relationship_score_version"] = "v2"
+    elif include_relationship_score and synastry_data.relationship_score:
         score = synastry_data.relationship_score
         result["relationship_score"] = {
+            "version": "v1",
             "value": score.score_value,
             "description": score.score_description,
             # Sun signs in the same quadruplicity, per Discepolo
