@@ -365,6 +365,31 @@ def report_polar_fallback(
         result["text"] = prefix + result["text"]
 
 
+def report_ephemeris_omissions(result: dict, subjects: dict) -> None:
+    """
+    Report points kerykeion left out of a chart on `result`, in place.
+
+    Outside the Swiss Ephemeris files' range (the asteroid file covers
+    1800-2400) kerykeion omits an optional point such as Chiron and records
+    it in the subject's ephemeris_warnings; the chart is otherwise complete.
+    Each omission becomes a warning (naming its subject when there are two)
+    and a "Warning:" line before the text. Nothing changes when none occurred.
+    """
+    warnings = []
+    for label, subject in subjects.items():
+        for omitted in getattr(subject, "ephemeris_warnings", None) or []:
+            whose = f"{label}'s chart" if len(subjects) > 1 else "The chart"
+            warnings.append(
+                f"{whose} omits {omitted.point_name}: the Swiss Ephemeris could not calculate it "
+                "for this date (it lies outside the ephemeris files' range). Every other point "
+                "is calculated as usual."
+            )
+    if not warnings:
+        return
+    result.setdefault("warnings", []).extend(warnings)
+    if "text" in result:
+        result["text"] = "".join(f"Warning: {warning}\n\n" for warning in warnings) + result["text"]
+
 def resolve_location(city: str, nation: str, lat: float, lng: float) -> tuple[str, str]:
     """
     Resolve the city/nation label passed to kerykeion.
@@ -383,6 +408,44 @@ def resolve_location(city: str, nation: str, lat: float, lng: float) -> tuple[st
         return f"{lat_label}, {lng_label}", nation
     return lat_label, lng_label
 
+
+
+def natal_subject(
+    name: str,
+    year: int, month: int, day: int, hour: int, minute: int,
+    lat: float, lng: float, tz_str: str,
+    city: str = "", nation: str = "",
+    house_system: str = "P",
+    zodiac_type: str = "Tropical",
+    sidereal_mode: Optional[str] = None,
+):
+    """
+    Validate birth data and cast the subject as every natal-based tool does
+    (the 5.x points, angles without motion, offline).
+
+    Returns (subject, house_system, zodiac_type, sidereal_mode), the last
+    three as validated, for build_applied_settings and report_polar_fallback.
+    """
+    validate_coordinates(lat, lng)
+    validate_datetime_fields(year, month, day, hour, minute)
+    validate_timezone(tz_str)
+    house_system = validate_house_system(house_system)
+    zodiac_type = validate_zodiac_type(zodiac_type)
+    sidereal_mode = validate_sidereal_mode(zodiac_type, sidereal_mode)
+    city, nation = resolve_location(city, nation, lat, lng)
+    subject = SubjectFactory.from_birth_data(
+        name=name,
+        year=year, month=month, day=day,
+        hour=hour, minute=minute,
+        lat=lat, lng=lng, tz_str=tz_str,
+        city=city, nation=nation,
+        houses_system_identifier=house_system,
+        zodiac_type=zodiac_type,
+        sidereal_mode=sidereal_mode,
+        online=False,
+        active_points=ACTIVE_POINTS,
+    )
+    return subject, house_system, zodiac_type, sidereal_mode
 
 _LAT = r"\d+\.\d{2}[NS]"
 _LNG = r"\d+\.\d{2}[EW]"
@@ -605,31 +668,12 @@ def generate_natal_chart(
     logger.info("Generating natal chart")
     logger.debug(f"Subject: {name}")
 
-    # Validate inputs
-    validate_coordinates(lat, lng)
-    validate_datetime_fields(year, month, day, hour, minute)
-    validate_timezone(tz_str)
     theme = validate_theme(theme)
     language = validate_language(language)
-    house_system = validate_house_system(house_system)
     chart_style = validate_chart_style(chart_style)
-    zodiac_type = validate_zodiac_type(zodiac_type)
-    sidereal_mode = validate_sidereal_mode(zodiac_type, sidereal_mode)
-    city, nation = resolve_location(city, nation, lat, lng)
-
-    # Create astrological subject
-    subject = SubjectFactory.from_birth_data(
-        name=name,
-        year=year, month=month, day=day,
-        hour=hour, minute=minute,
-        lat=lat, lng=lng, tz_str=tz_str,
-        city=city, nation=nation,
-        houses_system_identifier=house_system,
-        zodiac_type=zodiac_type,
-        sidereal_mode=sidereal_mode,
-        online=False,
-        active_points=ACTIVE_POINTS,
-    )
+    subject, house_system, zodiac_type, sidereal_mode = natal_subject(
+        name, year, month, day, hour, minute, lat, lng, tz_str, city, nation,
+        house_system, zodiac_type, sidereal_mode)
 
     # Create chart data
     chart_data = ChartDataFactory.create_natal_chart_data(subject, **ASPECT_SETTINGS)
@@ -651,6 +695,7 @@ def generate_natal_chart(
     if exclude_derived_points:
         result["applied_settings"]["exclude_derived_points"] = True
     report_polar_fallback(result, house_system, {"natal": subject})
+    report_ephemeris_omissions(result, {"natal": subject})
 
     # Generate and save images if requested
     if output_format in ("images", "all"):
@@ -806,6 +851,7 @@ def generate_synastry_chart(
     if exclude_derived_points:
         result["applied_settings"]["exclude_derived_points"] = True
     report_polar_fallback(result, house_system, {"person1": person1, "person2": person2})
+    report_ephemeris_omissions(result, {"person1": person1, "person2": person2})
     
     # Add relationship score if available
     if include_relationship_score and synastry_data.relationship_score:
@@ -987,6 +1033,7 @@ def generate_transit_chart(
     if exclude_derived_points:
         result["applied_settings"]["exclude_derived_points"] = True
     report_polar_fallback(result, house_system, {"natal": natal, "transit": transit})
+    report_ephemeris_omissions(result, {"natal": natal, "transit": transit})
     
     # Generate and save images if requested
     if output_format in ("images", "all"):
@@ -1147,6 +1194,7 @@ def generate_composite_chart(
     if exclude_derived_points:
         result["applied_settings"]["exclude_derived_points"] = True
     report_polar_fallback(result, house_system, {"person1": person1, "person2": person2}, matched)
+    report_ephemeris_omissions(result, {"person1": person1, "person2": person2})
 
     # Generate and save images if requested
     if output_format in ("images", "all"):
@@ -1369,6 +1417,7 @@ def generate_planetary_return(
     if exclude_derived_points:
         result["applied_settings"]["exclude_derived_points"] = True
     report_polar_fallback(result, house_system, {"return": return_subject})
+    report_ephemeris_omissions(result, {"return": return_subject})
     
     # Generate and save images if requested
     if output_format in ("images", "all"):
@@ -1484,6 +1533,7 @@ def generate_event_chart(
     if exclude_derived_points:
         result["applied_settings"]["exclude_derived_points"] = True
     report_polar_fallback(result, house_system, {"event": event_subject})
+    report_ephemeris_omissions(result, {"event": event_subject})
     
     # Generate and save images if requested
     if output_format in ("images", "all"):
@@ -1569,6 +1619,7 @@ def get_current_positions(
         "text": context_text(now, data_tag="moment"),
     }
     report_polar_fallback(result, house_system, {"now": now})
+    report_ephemeris_omissions(result, {"now": now})
     
     # Add lunar phase if available
     if now.lunar_phase:
@@ -1670,6 +1721,7 @@ def get_aspects(
     if exclude_derived_points:
         result["applied_settings"]["exclude_derived_points"] = True
     report_polar_fallback(result, house_system, {"subject": subject})
+    report_ephemeris_omissions(result, {"subject": subject})
     
     logger.info(f"Found {len(aspects_list)} aspects")
     return result
@@ -1781,6 +1833,7 @@ def get_synastry_aspects(
     if exclude_derived_points:
         result["applied_settings"]["exclude_derived_points"] = True
     report_polar_fallback(result, house_system, {"person1": person1, "person2": person2})
+    report_ephemeris_omissions(result, {"person1": person1, "person2": person2})
     
     logger.info(f"Found {len(aspects_list)} synastry aspects")
     return result
@@ -1885,6 +1938,7 @@ def get_chart_patterns(
     if exclude_derived_points:
         result["applied_settings"]["exclude_derived_points"] = True
     report_polar_fallback(result, house_system, {"subject": subject})
+    report_ephemeris_omissions(result, {"subject": subject})
 
     logger.info(f"Found {len(patterns)} patterns")
     return result
